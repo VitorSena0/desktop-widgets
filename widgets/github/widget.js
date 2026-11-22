@@ -95,9 +95,12 @@ export function render({ body, widget, theme, sizeForWidget, settings }) {
     const textRgba = (a) => cssColorToRgba(textColor, a);
 
     // Empty cell color is explicitly #454545 so it stands out against the widget background
-    const emptyCellColor = '#454545';
+    // Tinted (one colour, brightness = opacity): empty cells stay a faint
+    // trace and the levels step up in opacity — greens would only blur
+    // into the same few shades.
+    const emptyCellColor = theme.tint ? 'rgba(255,255,255,0.10)' : '#454545';
 
-    const useGreen = settings?.get_boolean('github-use-green') ?? false;
+    const useGreen = !theme.tint && (settings?.get_boolean('github-use-green') ?? false);
     const levelColors = useGreen
         ? GITHUB_GREEN_COLORS
         : [

@@ -10,6 +10,7 @@ import { loadJsonFromFileSync } from '../../utils/ported.js';
 import { saveWidgetState, widgetStatePath } from '../../lib/widgetState.js';
 import { attachFollowPager } from '../../lib/pager.js';
 import { isActorDestroyed } from '../../utils/actorLifecycle.js';
+import { TintEffect } from '../../lib/glass.js';
 
 export const type = 'system';
 export const label = 'System Monitor';
@@ -106,7 +107,7 @@ function lucideIconUncached(color, metricKey) {
  * (and the body clip) and sit right against the pane's bottom edge while
  * the tile itself keeps its regular position.
  */
-function attachPageDashes({paneRoot, sizeForWidget, widget, count, color, visible = true, style = 'dash'}) {
+function attachPageDashes({paneRoot, sizeForWidget, widget, count, color, visible = true, style = 'dash', tint = null}) {
   // Round dots (calendar's classic look) or dashes, per page-indicator-style.
   const dashWidth = style === 'dot' ? 5 : 10;
   const dashHeight = style === 'dot' ? 5 : 3;
@@ -184,6 +185,15 @@ function attachPageDashes({paneRoot, sizeForWidget, widget, count, color, visibl
   strip.connect('destroy', () => paneRoot.disconnect(stripSignal));
 
   paneRoot.add_child(strip);
+
+  // The strip sits outside the tinted body: tint it the same way.
+  if (tint && TintEffect) {
+    try {
+      const effect = new TintEffect();
+      effect.setColor(tint.color);
+      strip.add_effect_with_name('dw-tint', effect);
+    } catch (_e) {}
+  };
 
   return {
     set(activeIndex) {
@@ -912,6 +922,7 @@ export function render({body, theme, widget, sizeForWidget, paneRoot, settings})
       color: indicatorColor,
       visible: showPageDashes,
       style: indicatorStyle,
+      tint: theme?.tint ?? null,
     });
     const refreshDashes = () => pageDashes.set(currentMetric);
 
@@ -1099,6 +1110,7 @@ export function render({body, theme, widget, sizeForWidget, paneRoot, settings})
       color: indicatorColor,
       visible: showPageDashes,
       style: indicatorStyle,
+      tint: theme?.tint ?? null,
     });
     const refreshDashes = () => pageDashes.set(currentView);
 

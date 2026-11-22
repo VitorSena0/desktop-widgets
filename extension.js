@@ -47,7 +47,8 @@ import * as FolderWidget from './widgets/folder/widget.js';
 import * as TimerWidget from './widgets/timer/widget.js';
 import { configureLogger, resetLogger, warn } from './logger.js';
 import { assetPath } from './paths.js';
-import { LiquidGlass } from './lib/glass.js';
+import { LiquidGlass, TintEffect } from './lib/glass.js';
+import { resolveTint, TILE as TINT_TILE } from './lib/tintPalette.js';
 import { UpdateChecker } from './lib/updates.js';
 import { createHoldWatch, BUTTON1_MASK } from './lib/pager.js';
 // (The screen-time engine runs inside the screentime widget; extension.js no
@@ -591,6 +592,9 @@ class WidgetController {
       'changed::style-use-custom-accent', () => this._scheduleAppearance('rebuild'),
       'changed::style-accent-color', () => this._scheduleAppearance('rebuild'),
       'changed::style-mode', () => this._scheduleAppearance('rebuild'),
+      'changed::widget-tint', () => this._scheduleAppearance('rebuild'),
+      'changed::widget-tint-custom', () => this._scheduleAppearance('rebuild'),
+      'changed::widget-tint-use-accent', () => this._scheduleAppearance('rebuild'),
       'changed::appearance', () => this._scheduleAppearance('rebuild'),
       // Glass parameters can be updated in place without rebuilding widgets.
       // These changes sync the glass backdrop immediately for live slider feedback.
@@ -602,6 +606,7 @@ class WidgetController {
       'changed::tint-alpha-pct', () => this._updateAllGlassParams(),
       'changed::spec-strength-pct', () => this._updateAllGlassParams(),
       'changed::blur-radius-px', () => this._updateAllGlassParams(),
+      'changed::glass-adaptive', () => this._updateAllGlassParams(),
       'changed::use-custom-widget-theme', () => this._scheduleAppearance('rebuild'),
       'changed::use-same-theme-for-both', () => this._scheduleAppearance('rebuild'),
       'changed::widget-theme-unified', () => this._scheduleAppearance('rebuild'),
@@ -1335,7 +1340,41 @@ class WidgetController {
 
   // Effective light/dark palette for widget content. The custom widget theme
   // (when enabled) wins over the glass appearance setting.
+  // The active macOS-style tint ({id, color, ...}) or null.
+  _tint() {
+    const s = this._layoutSettings;
+    // 'Use accent color': the custom accent (Widget Styling) when it is
+    // on, otherwise the system accent — the same colour widgets use.
+    if (s.get_boolean('widget-tint-use-accent'))
+      return {id: 'accent', label: 'Accent', color: widgetAccentColor(s, this._interfaceSettings)};
+    return resolveTint(s);
+  };
+
+  // Tinted widgets are re-coloured to one colour on a dark tile (the shader
+  // in lib/glass.js); attached to a widget's BODY, so the card itself (its
+  // tile background and rim) is not recoloured.
+  _applyTint(actor, type, tint = this._tint()) {
+    if (!actor || isActorDestroyed(actor))
+      return;
+    const old = actor.get_effect('dw-tint');
+    if (old)
+      actor.remove_effect(old);
+    if (!tint || !TintEffect || type === 'photos')
+      return;
+    try {
+      const effect = new TintEffect();
+      effect.setColor(tint.color);
+      actor.add_effect_with_name('dw-tint', effect);
+    } catch (error) {
+      warn('tint-failed', `Tint effect failed: ${error.message}`);
+    };
+  };
+
   _widgetDark() {
+    // The tinted look is always dark, like macOS's tinted widgets.
+    if (this._tint())
+      return true;
+
     const systemDark = darkStyleEnabled(this._interfaceSettings);
 
     if (!this._layoutSettings.get_boolean('use-custom-widget-theme')) {
@@ -1366,16 +1405,26 @@ class WidgetController {
     // Keep theme.background a real colour: nested panels in some widgets use
     // it for their own fills. The root actor is made transparent separately
     // in _styleForWidget when glass is active.
-    const background = backgroundSetting || (dark ? '#242424' : '#ffffff');
-    const border = borderSetting || (isGlass
-      ? (dark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.14)')
-      : (dark ? '#3d3d3d' : '#deddda'));
+    // Tinted: the card is a Tahoe icon tile (dark grey lit from above, a
+    // faint light rim); the content is recoloured by the tint shader.
+    const tint = this._tint();
+    const tile = tint ? (tint.tile ?? TINT_TILE) : null;
+    const background = backgroundSetting
+      || (tint ? tile[1] : (dark ? '#242424' : '#ffffff'));
+    const border = borderSetting || (tint
+      ? 'rgba(255, 255, 255, 0.08)'
+      : isGlass
+        ? (dark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.14)')
+        : (dark ? '#3d3d3d' : '#deddda'));
 
     return {
       dark,
       isGlass,
       isSolid: !isGlass,
-      accent: widgetAccentColor(this._layoutSettings, this._interfaceSettings),
+      accent: tint ? tint.color : widgetAccentColor(this._layoutSettings, this._interfaceSettings),
+      tint,
+      tile,
+      customBackground: !!backgroundSetting,
       background,
       border,
       text: dark ? '#ffffff' : '#241f31',
@@ -1383,6 +1432,25 @@ class WidgetController {
       radius: this._layoutSettings.get_int('style-border-radius'),
       borderWidth: this._layoutSettings.get_int('style-border-width'),
       shadow: this._layoutSettings.get_string('style-shadow'),
+    };
+  };
+
+  // The theme a widget's CONTENT is drawn with. Tinted widgets draw in
+  // white/grey and the tint shader turns brightness into tint opacity, so
+  // accent-coloured parts must be white to come out as the full tint (a dim
+  // accent would come out faint) and fills dark so the tile shows through.
+  // Cards, borders and the edit UI keep _gnomeTheme() (accent = the tint).
+  _contentTheme() {
+    const theme = this._gnomeTheme();
+    if (!theme.tint)
+      return theme;
+    return {
+      ...theme,
+      accent: '#ffffff',
+      text: '#ffffff',
+      muted: '#a3a3a3',
+      background: '#121214',
+      border: 'rgba(255, 255, 255, 0.12)',
     };
   };
 
@@ -1440,8 +1508,20 @@ class WidgetController {
     if (theme.borderWidth !== 1) {
       styleStr += ` border-width: ${theme.borderWidth}px;`;
     }
+    // Tinted solid card: the Tahoe icon tile — a top-to-bottom grey
+    // gradient with a faint light rim along the top edge.
+    const tintTile = theme.tint && theme.isSolid && !theme.customBackground
+      && !this._widgetSkipsGlass(widget);
+    if (tintTile) {
+      styleStr += ' background-gradient-direction: vertical;';
+      styleStr += ` background-gradient-start: ${theme.tile[0]};`;
+      styleStr += ` background-gradient-end: ${theme.tile[1]};`;
+    }
+
     if (theme.shadow) {
       styleStr += ` box-shadow: ${theme.shadow};`;
+    } else if (tintTile) {
+      styleStr += ' box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);';
     } else if (theme.isGlass) {
       // Glass carries no shadow: the blur is the whole effect, and a shadow
       // only reads as a halo spilling past the widget's own edges. This also
@@ -1489,6 +1569,7 @@ class WidgetController {
         widget: view.widget,
         theme: this._gnomeTheme(),
         styleForEntry: entry => this._styleForStackPage(entry, view.widget.type),
+        decorateBody: (body, entry) => this._applyTint(body, entry?.type),
         wantsGlassEntry: entry => this._wantsGlassForStackPage(entry),
         glassParams: () => this._glassParamsFor(),
         startPage: startPage ?? view._stackStartPage ?? 0,
@@ -2621,6 +2702,7 @@ class WidgetController {
     actor.add_child(body);
 
     wrapper.add_child(actor);
+    this._applyTint(body, widget.type);
 
     wrapper.set_size(width, height);
     wrapper.set_position(widget.x, widget.y);
@@ -2738,17 +2820,27 @@ class WidgetController {
     // The custom background colour doubles as the glass tint when set
     const background = s.get_string('style-background').trim();
     let tint = colors.glassTint;
+    let tintBottom = null;
     let tintAlpha = s.get_int('tint-alpha-pct') / 100;
 
     if (background && /^(#[0-9a-fA-F]{3,8}|rgba?\(.+\))$/.test(background)) {
       tint = parseCssColor(background);
       if (typeof tint.a === 'number')
         tintAlpha *= tint.a;
+    } else if (this._tint()) {
+      // Tinted: the Tahoe tile as smoked glass — the same top-to-bottom
+      // grey gradient, mostly opaque so it reads like the dock icons, with
+      // the blurred wallpaper faintly through. The slider still adds to it.
+      const tile = this._tint().tile ?? TINT_TILE;
+      tint = parseCssColor(tile[0]);
+      tintBottom = {...parseCssColor(tile[1]), a: 1};
+      tintAlpha = 0.68 + 0.32 * tintAlpha;
     } else if (colors.glassIsLight) {
       // Light glass must stay a light surface over dark wallpapers: the 10%
-      // default white tint alone left near-black text unreadable. The slider
-      // still wins when it is set above the floor.
-      tintAlpha = Math.max(tintAlpha, 0.45);
+      // default white tint alone left near-black text unreadable. Adaptive
+      // contrast lifts dark backdrops itself, so its floor is lower. The
+      // slider still wins when it is set above the floor.
+      tintAlpha = Math.max(tintAlpha, s.get_boolean('glass-adaptive') ? 0.25 : 0.45);
     }
 
     return {
@@ -2759,9 +2851,15 @@ class WidgetController {
       refractScale: s.get_int('refract-scale'),
       chromaStrength: s.get_int('chroma-strength-pct') / 100,
       tint,
+      tintBottom,
       tintAlpha,
       specStrength: s.get_int('spec-strength-pct') / 100,
       blurRadius: s.get_int('blur-radius-px'),
+      // Liquid glass: what is behind comes through a little richer, and
+      // the glass adapts to it so the text on top stays readable (dim for
+      // light text, lift for dark text).
+      vibrancy: 0.25,
+      adapt: s.get_boolean('glass-adaptive') ? (colors.glassIsLight ? -1 : 1) : 0,
       solid: false,
     };
   }
@@ -5336,7 +5434,7 @@ sizeButton.connectObject('destroy', () => {
     widgetModule.render({
         body,
         widget,
-        theme: this._gnomeTheme(),
+        theme: this._contentTheme(),
         weather: this._weather,
         weatherLocation: this._weatherLocation,
         createLabel: this._label.bind(this),

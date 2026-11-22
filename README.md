@@ -18,6 +18,8 @@ A fork of [Widgets](https://github.com/TheRealSourcer/widgets) by TheRealSourcer
 - **Multiple sizes** — mini (2×1), small (1×1), medium (2×1), portrait (1×2), large (2×2), tall (2×4), wide (4×2), huge (4×4)
 - **Edit mode** — add, move, resize, and remove widgets with visual feedback; bind a global shortcut to toggle it
 - **Custom styling** — border radius, border width and color, background color, box shadow, and global opacity
+- **Liquid Glass** — blurred, refracting glass with Clear / Regular / Frosted looks and adaptive contrast that keeps text readable on any wallpaper
+- **Tint** — every widget drawn in one colour on a dark tile, like macOS tinted widgets: the Tahoe icon palette, your accent colour, or any colour you pick
 - **Live updates** — most settings apply immediately without restarting GNOME Shell
 - **Translations** — Ukrainian and Russian support
 
@@ -598,6 +600,19 @@ These apply to new widgets (existing widgets keep their settings):
   - Vertical offset (-20 to 20px)
   - Blur radius (0-40px)
   - Shadow color (RGBA)
+
+#### Glass
+Settings → Appearance → Glass.
+
+- **Look** — Clear (the wallpaper shows through, bent at the edges), Regular (default) or Frosted; each sets all the sliders below at once
+- **Adaptive contrast** — dims the glass over bright wallpapers (or lifts it over dark ones) so text stays readable
+- **Sliders** — blur, refraction thickness / IOR / scale, chromatic aberration, tint opacity, specular highlights
+
+#### Tint
+Settings → Appearance → Tint. Draws every widget in one colour on a dark tile, like macOS tinted widgets.
+
+- **Use accent color** — tint with your custom accent (Widget Styling) or the system accent
+- **Colour** — Off, the Tahoe icon palette (White, Black, Blue Gray, Blue, Turquoise, Green, Yellow, Orange, Red, Pink, Purple), or **+** for any colour
 
 ### Per-Widget Settings
 

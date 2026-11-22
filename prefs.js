@@ -14,6 +14,28 @@ import {clearLayout, layoutJson, writeLayout} from './layoutDoc.js';
 import {openWidgetPicker} from './prefs/widgetPickerDialog.js';
 import {settingsIconPath} from './paths.js';
 import {WIDGET_TYPE_LABELS} from './lib/widgetTypes.js';
+import {TINTS, ACCENT_HEX, tintById} from './lib/tintPalette.js';
+
+// Liquid Glass looks (like Apple's Clear / Regular glass, plus a frosted
+// one): each sets every glass slider. Regular is also the schema default
+// and what Reset Style restores.
+const GLASS_PRESETS = {
+    clear: {
+        'blur-radius-px': 1, 'refract-thickness': 30, 'refract-ior-x100': 170,
+        'refract-scale': 65, 'chroma-strength-pct': 30, 'tint-alpha-pct': 0,
+        'spec-strength-pct': 90,
+    },
+    regular: {
+        'blur-radius-px': 3, 'refract-thickness': 30, 'refract-ior-x100': 170,
+        'refract-scale': 60, 'chroma-strength-pct': 25, 'tint-alpha-pct': 6,
+        'spec-strength-pct': 85,
+    },
+    frosted: {
+        'blur-radius-px': 8, 'refract-thickness': 26, 'refract-ior-x100': 150,
+        'refract-scale': 45, 'chroma-strength-pct': 15, 'tint-alpha-pct': 12,
+        'spec-strength-pct': 75,
+    },
+};
 
 const WIDGET_TYPES = [
     {type: 'applauncher'},
@@ -2828,6 +2850,237 @@ export default class WidgetsPrefs extends ExtensionPreferences {
         return widgetGroup;
     }
 
+    // ── Tint (macOS Tahoe "tinted" widgets) ──────────────────────────────
+    // "Use accent color" tints with the accent (custom or system). Off, a
+    // row of round swatches like the macOS accent picker: Off, the Tahoe
+    // icon palette, the custom colour and + to pick one.
+    _createTintGroup(settings) {
+        const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        this._tintIfaceSettings = iface; // keep the GSettings alive with the window
+
+        const group = new Adw.PreferencesGroup({
+            title: _('Tint'),
+            description: _('Draw every widget in one colour on a dark tile, like macOS tinted widgets and the Tahoe icons.'),
+        });
+
+        const toRgba = color => {
+            const rgba = new Gdk.RGBA();
+            if (!color || !rgba.parse(color))
+                rgba.parse('#ffffff');
+            return rgba;
+        };
+        const toHex = rgba => `#${[rgba.red, rgba.green, rgba.blue]
+            .map(v => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0'))
+            .join('')}`;
+        // The same accent the widgets use: the custom one when it is on.
+        const customAccentOn = () => settings.get_boolean('style-use-custom-accent')
+            && settings.get_string('style-accent-color') !== '';
+        const accentColor = () => customAccentOn()
+            ? settings.get_string('style-accent-color')
+            : (ACCENT_HEX[iface.get_string('accent-color')] ?? ACCENT_HEX.blue);
+        const fgOf = widget => {
+            try {
+                return widget.get_color(); // GTK 4.10+
+            } catch (_e) {}
+            try {
+                return widget.get_style_context().get_color();
+            } catch (_e) {}
+            return toRgba('#ffffff');
+        };
+
+        // Round swatches drawn with cairo: the theme's button CSS kept
+        // overriding the fill and the shape, a drawing area does not care.
+        const SIZE = 30;
+        const circle = (cr, cx, cy, r) => {
+            cr.newSubPath();
+            cr.arc(cx, cy, r, 0, 2 * Math.PI);
+        };
+        const drawSwatch = (area, cr, width, height, kind, color, selected) => {
+            const cx = width / 2;
+            const cy = height / 2;
+            const outer = Math.min(width, height) / 2;
+            const fg = fgOf(area);
+            if (selected) {
+                cr.setSourceRGBA(fg.red, fg.green, fg.blue, 0.9);
+                cr.setLineWidth(2);
+                circle(cr, cx, cy, outer - 1);
+                cr.stroke();
+            }
+            const r = selected ? outer - 5 : outer - 2;
+            if (kind === 'color') {
+                const rgba = toRgba(color);
+                cr.setSourceRGBA(rgba.red, rgba.green, rgba.blue, 1);
+                circle(cr, cx, cy, r);
+                cr.fillPreserve();
+                cr.setSourceRGBA(fg.red, fg.green, fg.blue, 0.2);
+                cr.setLineWidth(1);
+                cr.stroke();
+            } else {
+                // 'off' (a slashed circle) and 'add' (+) on a faint disc.
+                cr.setSourceRGBA(fg.red, fg.green, fg.blue, 0.1);
+                circle(cr, cx, cy, r);
+                cr.fill();
+                cr.setSourceRGBA(fg.red, fg.green, fg.blue, 0.8);
+                cr.setLineWidth(1.6);
+                const g = r * 0.45;
+                if (kind === 'off') {
+                    circle(cr, cx, cy, g);
+                    cr.stroke();
+                    cr.moveTo(cx - g * 0.7, cy + g * 0.7);
+                    cr.lineTo(cx + g * 0.7, cy - g * 0.7);
+                    cr.stroke();
+                } else {
+                    cr.moveTo(cx - g, cy);
+                    cr.lineTo(cx + g, cy);
+                    cr.moveTo(cx, cy - g);
+                    cr.lineTo(cx, cy + g);
+                    cr.stroke();
+                }
+            }
+            cr.$dispose();
+        };
+        const makeSwatch = (ButtonClass, kind, getColor, tooltip) => {
+            const area = new Gtk.DrawingArea({content_width: SIZE, content_height: SIZE});
+            const btn = new ButtonClass({
+                child: area,
+                tooltip_text: tooltip,
+                css_classes: ['flat', 'circular'],
+                valign: Gtk.Align.CENTER,
+                halign: Gtk.Align.CENTER,
+            });
+            const isToggle = ButtonClass === Gtk.ToggleButton;
+            area.set_draw_func((a, cr, w, h) =>
+                drawSwatch(a, cr, w, h, kind, getColor(), isToggle && btn.active));
+            return [btn, area];
+        };
+
+        // Use accent color
+        const accentRow = new Adw.SwitchRow({title: _('Use accent color')});
+        settings.bind('widget-tint-use-accent', accentRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        const accentDot = new Gtk.DrawingArea({
+            content_width: 18,
+            content_height: 18,
+            valign: Gtk.Align.CENTER,
+            margin_end: 6,
+        });
+        accentDot.set_draw_func((a, cr, w, h) =>
+            drawSwatch(a, cr, w, h, 'color', accentColor(), false));
+        accentRow.add_suffix(accentDot);
+
+        // The swatches
+        const colourRow = new Adw.ActionRow({title: _('Colour')});
+        const flow = new Gtk.FlowBox({
+            selection_mode: Gtk.SelectionMode.NONE,
+            homogeneous: false,
+            min_children_per_line: 1,
+            max_children_per_line: 20,
+            column_spacing: 4,
+            row_spacing: 4,
+            margin_top: 10,
+            margin_bottom: 10,
+            margin_start: 10,
+            margin_end: 10,
+            halign: Gtk.Align.START,
+        });
+        const swatchRow = new Adw.PreferencesRow({activatable: false, child: flow});
+
+        const swatches = [];
+        let leader = null;
+        const addToggle = (id, kind, getColor, tooltip) => {
+            const [btn, area] = makeSwatch(Gtk.ToggleButton, kind, getColor, tooltip);
+            if (leader)
+                btn.set_group(leader);
+            else
+                leader = btn;
+            btn.connect('toggled', () => {
+                area.queue_draw();
+                if (btn.active && settings.get_string('widget-tint') !== id)
+                    settings.set_string('widget-tint', id);
+            });
+            swatches.push([btn, area, id]);
+            flow.append(btn);
+            return btn;
+        };
+        addToggle('', 'off', () => null, _('Off'));
+        for (const t of TINTS)
+            addToggle(t.id, 'color', () => t.color, _(t.label));
+        const customBtn = addToggle('custom', 'color',
+            () => settings.get_string('widget-tint-custom'), _('Custom colour'));
+        const [addBtn] = makeSwatch(Gtk.Button, 'add', () => null, _('Pick a custom colour…'));
+        flow.append(addBtn);
+
+        addBtn.connect('clicked', () => {
+            const root = flow.get_root();
+            const initial = toRgba(settings.get_string('widget-tint-custom') || accentColor());
+            const apply = rgba => {
+                settings.set_string('widget-tint-custom', toHex(rgba));
+                settings.set_string('widget-tint', 'custom');
+            };
+            if (typeof Gtk.ColorDialog === 'function') {
+                const dialog = new Gtk.ColorDialog({title: _('Tint colour'), with_alpha: false, modal: true});
+                dialog.choose_rgba(root, initial, null, (d, res) => {
+                    try {
+                        apply(d.choose_rgba_finish(res));
+                    } catch (_e) {
+                        // Cancelled.
+                    }
+                });
+            } else {
+                const dialog = new Gtk.ColorChooserDialog({
+                    title: _('Tint colour'),
+                    transient_for: root,
+                    modal: true,
+                    use_alpha: false,
+                    rgba: initial,
+                });
+                dialog.connect('response', (d, response) => {
+                    if (response === Gtk.ResponseType.OK)
+                        apply(d.get_rgba());
+                    d.destroy();
+                });
+                dialog.present();
+            }
+        });
+
+        const sync = () => {
+            const useAccent = settings.get_boolean('widget-tint-use-accent');
+            const id = settings.get_string('widget-tint');
+            const custom = settings.get_string('widget-tint-custom');
+
+            colourRow.visible = !useAccent;
+            swatchRow.visible = !useAccent;
+            const customSlot = customBtn.get_parent() ?? customBtn;
+            customSlot.visible = custom !== '';
+
+            for (const [btn, area, sid] of swatches) {
+                const on = sid === id && (sid !== 'custom' || custom !== '');
+                if (btn.active !== on)
+                    btn.active = on;
+                area.queue_draw();
+            }
+
+            const palette = tintById(id);
+            colourRow.subtitle = id === 'custom' && custom
+                ? _('Custom · %s').format(custom)
+                : palette ? _(palette.label) : _('Off');
+            accentRow.subtitle = customAccentOn()
+                ? _('Your custom accent colour from Widget Styling')
+                : _('The system accent colour');
+            accentDot.queue_draw();
+        };
+
+        for (const key of ['widget-tint', 'widget-tint-custom', 'widget-tint-use-accent',
+            'style-use-custom-accent', 'style-accent-color'])
+            this._trackSignal?.(settings, settings.connect(`changed::${key}`, sync));
+        this._trackSignal?.(iface, iface.connect('changed::accent-color', sync));
+        sync();
+
+        group.add(accentRow);
+        group.add(colourRow);
+        group.add(swatchRow);
+        return group;
+    }
+
     _createAppearancePage(settings) {
         const page = new Adw.PreferencesPage();
 
@@ -3224,6 +3477,58 @@ export default class WidgetsPrefs extends ExtensionPreferences {
         // warning is read before the sliders; it hides with the group.
         glassGroup.add(glassGpuWarningRow);
 
+        // Look: one click sets every slider below to a Liquid Glass preset.
+        // The pill stays empty while the sliders hold a custom mix.
+        const presetRow = new Adw.ActionRow({title: _('Look')});
+        const presetBox = new Gtk.Box({css_classes: ['linked'], valign: Gtk.Align.CENTER});
+        const presetButtons = [];
+        let presetLeader = null;
+        let syncingPreset = false;
+        for (const [id, label] of [['clear', _('Clear')], ['regular', _('Regular')], ['frosted', _('Frosted')]]) {
+            const btn = new Gtk.ToggleButton({label});
+            if (presetLeader)
+                btn.set_group(presetLeader);
+            else
+                presetLeader = btn;
+            btn.connect('toggled', () => {
+                if (!btn.active || syncingPreset)
+                    return;
+                for (const [key, value] of Object.entries(GLASS_PRESETS[id])) {
+                    if (settings.get_int(key) !== value)
+                        settings.set_int(key, value);
+                }
+            });
+            presetButtons.push([btn, id]);
+            presetBox.append(btn);
+        }
+        presetRow.add_suffix(presetBox);
+        const syncPreset = () => {
+            const current = Object.keys(GLASS_PRESETS).find(id =>
+                Object.entries(GLASS_PRESETS[id]).every(([key, value]) => settings.get_int(key) === value)) ?? null;
+            syncingPreset = true;
+            for (const [btn, id] of presetButtons) {
+                if (btn.active !== (id === current))
+                    btn.active = id === current;
+            }
+            syncingPreset = false;
+            presetRow.subtitle = {
+                clear: _('Crystal clear: the wallpaper shows through, bent at the edges'),
+                regular: _('Liquid glass: lightly blurred, with refracting edges'),
+                frosted: _('Frosted: soft and calm behind busy wallpapers'),
+            }[current] ?? _('Custom mix of the sliders below');
+        };
+        for (const key of Object.keys(GLASS_PRESETS.regular))
+            this._trackSignal?.(settings, settings.connect(`changed::${key}`, syncPreset));
+        syncPreset();
+        glassGroup.add(presetRow);
+
+        const adaptiveRow = new Adw.SwitchRow({
+            title: _('Adaptive contrast'),
+            subtitle: _('Dims the glass over bright wallpapers, or lifts it over dark ones, so text stays readable'),
+        });
+        settings.bind('glass-adaptive', adaptiveRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        glassGroup.add(adaptiveRow);
+
         const blurRow = addGlassSlider(
             _('Blur Radius'),
             _('Background blur radius in pixels (0–60)'),
@@ -3369,13 +3674,9 @@ export default class WidgetsPrefs extends ExtensionPreferences {
             settings.set_int('style-border-width', 1);
 
             if (isGlass) {
-                settings.set_int('blur-radius-px', 6);
-                settings.set_int('refract-thickness', 35);
-                settings.set_int('refract-ior-x100', 170);
-                settings.set_int('refract-scale', 65);
-                settings.set_int('chroma-strength-pct', 30);
-                settings.set_int('tint-alpha-pct', 10);
-                settings.set_int('spec-strength-pct', 70);
+                for (const [key, value] of Object.entries(GLASS_PRESETS.regular))
+                    settings.set_int(key, value);
+                settings.set_boolean('glass-adaptive', true);
             } else {
                 settings.set_int('style-shadow-size', 24);
                 settings.set_string('style-shadow', '');
@@ -3401,6 +3702,7 @@ export default class WidgetsPrefs extends ExtensionPreferences {
         // Shared options on top; the Glass | Solid parameter groups (toggled
         // by the cards) come last, at the bottom of the page.
         page.add(styleGroup);
+        page.add(this._createTintGroup(settings));
         page.add(group);
         page.add(glassGroup);
         page.add(solidGroup);

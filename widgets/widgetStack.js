@@ -46,6 +46,7 @@ export function attachWidgetStack({
 	widget,
 	theme,
 	styleForEntry = null,
+	decorateBody = null,
 	wantsGlassEntry = null,
 	glassParams = null,
 	startPage = 0,
@@ -142,6 +143,8 @@ export function attachWidgetStack({
 				if (style)
 					page.cardActor.set_style(style);
 			}
+			if (page.body)
+				decorateBody?.(page.body, page.entry);
 			attachPageGlass(page);
 			if (page.glass && glassParams)
 				page.glass.setParams(glassParams());
@@ -199,6 +202,7 @@ export function attachWidgetStack({
 		}));
 		cardActor.add_child(body);
 		page.body = body;
+		decorateBody?.(body, entry);
 
 		try {
 			renderPage(record, body, cardActor);
